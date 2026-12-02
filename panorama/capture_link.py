@@ -80,8 +80,8 @@ class FeatherLink:
             line, pending = pending.decode("utf-8", "replace").strip(), b""
             if not line:
                 continue
-            if line.startswith("OK") and not _matches(word, line):
-                continue        # a stray OK for some other command: keep waiting for ours
+            if not _matches(command, line):
+                continue        # a late reply to some other command: keep waiting for ours
             return _check(command, line)
         raise LinkError(f"No reply to {command!r} within {timeout:.0f} s")
 
@@ -93,10 +93,28 @@ class FeatherLink:
 REPLY_WORD = {"PING": "PAN", "HOME": "HOME", "GOTO": "POS", "POS?": "POS", "OFF": "OFF"}
 
 
-def _matches(word, line):
-    expected = REPLY_WORD.get(word)
+def _matches(command, line):
+    """Is this reply line the answer to this command, not a late one to another?"""
+    words = command.split()
+    cmd = words[0].upper()
     parts = line.split()
-    return expected is None or (len(parts) > 1 and parts[1] == expected)
+    if len(parts) < 2:
+        return False
+    if parts[0] == "ERR":
+        return parts[1] == cmd                 # every ERR names the command it answers
+    if parts[0] != "OK" or parts[1] != REPLY_WORD.get(cmd, parts[1]):
+        return False
+    if cmd == "POS?":
+        return len(parts) == 4                 # only POS? adds HOMED / NOT_HOMED
+    if cmd == "GOTO" and len(parts) != 3:
+        return False                           # that's a POS? reply, not ours
+    if cmd == "GOTO" and len(words) > 1:
+        # An OK POS for a different angle is a late reply to an earlier GOTO.
+        try:
+            return abs(float(parts[2]) - float(words[1])) <= 0.5
+        except ValueError:
+            return True                        # let take_frame report the garble
+    return True
 
 
 def _check(command, reply):

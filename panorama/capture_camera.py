@@ -48,7 +48,11 @@ class UvcCamera:
         print(f"Camera {index} open at {got[0]} x {got[1]}")
         if got != (width, height):
             print(f"  warning: asked for {width} x {height}; the camera picked {got[0]} x {got[1]}")
-        self.v4l2 = _V4l2Controls(f"/dev/video{index}") if platform.system() == "Linux" else None
+        try:
+            self.v4l2 = _V4l2Controls(f"/dev/video{index}") if platform.system() == "Linux" else None
+        except CameraError:
+            self.cap.release()                # don't leave the camera busy for the next try
+            raise
         if self.v4l2 is None:
             print("  warning: not on Linux, so exposure and white balance can't be locked. "
                   "Frames will use auto. Fine for a desk test, not for a real pano.")
@@ -179,11 +183,16 @@ class MockCamera:
     AUTO_TARGET = 118                       # mean brightness auto exposure aims for
     BASE_EXPOSURE = 100                     # "correct" exposure for an average scene
 
-    def __init__(self, angle_source, ring_source=None):
+    STALE_EXPOSURE = 157                    # what a camera that hides its auto value reports
+
+    def __init__(self, angle_source, ring_source=None, reports_auto=True):
         """
         angle_source: function giving the camera's true pan angle in degrees.
         ring_source: function giving the focus ring position 0..1 (None = in focus).
+        reports_auto: False fakes a camera that keeps reporting its stored manual
+        exposure while auto is on, which many real USB cameras do.
         """
+        self.reports_auto = reports_auto
         self.angle_source = angle_source
         self.ring_source = ring_source
         self.world = self._build_world()
@@ -261,6 +270,8 @@ class MockCamera:
     def read_settings(self):
         if self.locked:
             return dict(self.locked)
+        if not self.reports_auto:
+            return {"exposure": self.STALE_EXPOSURE, "gain": 0, "wb": self.wb}
         return {"exposure": int(round(self._auto_exposure(self._scene()))), "gain": 0, "wb": self.wb}
 
     def lock(self, settings):

@@ -13,11 +13,14 @@ the laptop is the exact logic that runs on the board.
 The command protocol (one line in, exactly one line back):
 
     PING          -> OK PAN v1
-    HOME          -> OK HOME 0.00          or ERR NO_MAGNET / ERR STUCK_ON_MAGNET
-    GOTO 36.0     -> OK POS 36.00          or ERR NOT_HOMED / ERR RANGE / ERR BAD_NUMBER
+    HOME          -> OK HOME 0.00          or ERR HOME NO_MAGNET / ERR HOME STUCK_ON_MAGNET
+    GOTO 36.0     -> OK POS 36.00          or ERR GOTO NOT_HOMED / RANGE 0-350 / BAD_NUMBER
     POS?          -> OK POS 36.00 HOMED    (or NOT_HOMED)
     OFF           -> OK OFF                (driver off, motor limp and cool; HOME again before GOTO)
-    anything else -> ERR UNKNOWN <what it got>
+    anything else -> ERR <what it got> UNKNOWN
+
+Every ERR names the command it answers, so a late error from an earlier
+command can't be mistaken for an error on the current one.
 """
 
 import time
@@ -185,17 +188,17 @@ def handle_line(axis, line):
 
     if cmd == "HOME":
         error = axis.home()
-        return "ERR " + error if error else "OK HOME %.2f" % axis.angle()
+        return "ERR HOME " + error if error else "OK HOME %.2f" % axis.angle()
 
     if cmd == "GOTO":
         if not axis.homed:
-            return "ERR NOT_HOMED"
+            return "ERR GOTO NOT_HOMED"
         try:
             deg = float(words[1])
         except (IndexError, ValueError):
-            return "ERR BAD_NUMBER"
+            return "ERR GOTO BAD_NUMBER"
         if not MIN_DEG <= deg <= MAX_DEG:
-            return "ERR RANGE %.0f-%.0f" % (MIN_DEG, MAX_DEG)
+            return "ERR GOTO RANGE %.0f-%.0f" % (MIN_DEG, MAX_DEG)
         return "OK POS %.2f" % axis.goto(deg)
 
     if cmd == "POS?":
@@ -208,7 +211,7 @@ def handle_line(axis, line):
         axis.homed = False
         return "OK OFF"
 
-    return "ERR UNKNOWN " + cmd
+    return "ERR " + cmd + " UNKNOWN"
 
 
 class LineReader:

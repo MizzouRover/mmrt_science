@@ -173,18 +173,18 @@ class SerialLink(unittest.TestCase):
         def late_first_goto(line, reply, write):
             if line.startswith("GOTO") and not getattr(late_first_goto, "done", False):
                 late_first_goto.done = True
-                threading.Timer(0.4, write, [reply + "\n"]).start()   # after the timeout
+                threading.Timer(1.0, write, [reply + "\n"]).start()   # well after the timeout
             else:
                 write(reply + "\n")
 
         old = capture_link.TIMEOUTS_S["GOTO"]
-        capture_link.TIMEOUTS_S["GOTO"] = 0.2
+        capture_link.TIMEOUTS_S["GOTO"] = 0.3
         try:
             link = FeatherLink(FakeFeatherOnPty(late_first_goto).port)
             link.send("HOME")
             with self.assertRaises(LinkError):
                 link.send("GOTO 36")
-            time.sleep(0.5)                      # the stale "OK POS 36.00" lands now
+            time.sleep(1.2)                      # the stale "OK POS 36.00" lands now
             self.assertTrue(link.send("POS?").endswith("HOMED"))
             self.assertEqual(link.send("OFF"), "OFF")
         finally:
@@ -244,6 +244,24 @@ class PanoRun(unittest.TestCase):
         self.assertNotEqual(capture.make_run_folder(), capture.make_run_folder())
 
 
+class ReplyMatching(unittest.TestCase):
+    """A reply that arrives late must never be read as the answer to a newer command."""
+
+    def test_goto_wants_its_own_angle(self):
+        self.assertTrue(capture_link._matches("GOTO 36.00", "OK POS 36.00"))
+        self.assertFalse(capture_link._matches("GOTO 0", "OK POS 324.00"))
+
+    def test_goto_and_pos_replies_told_apart(self):
+        self.assertFalse(capture_link._matches("POS?", "OK POS 36.00"))
+        self.assertFalse(capture_link._matches("GOTO 36", "OK POS 36.00 HOMED"))
+        self.assertTrue(capture_link._matches("POS?", "OK POS 36.00 HOMED"))
+
+    def test_errors_name_their_command(self):
+        self.assertTrue(capture_link._matches("GOTO 10", "ERR GOTO NOT_HOMED"))
+        self.assertFalse(capture_link._matches("OFF", "ERR GOTO NOT_HOMED"))
+        self.assertTrue(capture_link._matches("FOO", "ERR FOO UNKNOWN"))
+
+
 class MotorCheck(unittest.TestCase):
     def test_check_over_real_serial_ends_parked_and_off(self):
         feather = FakeFeatherOnPty()
@@ -286,6 +304,7 @@ class CameraLock(unittest.TestCase):
         def unlock(self): pass
         def settle_auto(self): pass
         def read_settings(self): return {"exposure": 90, "gain": 0, "wb": 4637}
+        def fresh_frame(self): return np.full((30, 40, 3), 120, np.uint8)
         def lock(self, s): return {"exposure": s["exposure"], "gain": s["gain"], "wb": round(s["wb"], -2)}
 
     class StubLink:
@@ -300,6 +319,67 @@ class CameraLock(unittest.TestCase):
             def lock(self, s): return {"exposure": 400, "gain": 0, "wb": 4600}
         _, printed = quiet(capture.meter_and_lock, Stuck(), self.StubLink(), {})
         self.assertIn("WARNING", printed)
+
+
+class StaleExposureReadback(unittest.TestCase):
+    """Many USB cameras report a stored manual exposure while auto is on."""
+
+    def test_pano_tunes_by_brightness_instead_of_locking_the_stale_value(self):
+        link = MockFeather(seed=4)
+        link.send("HOME")
+        cam = capture_camera.MockCamera(link.true_angle, reports_auto=False)
+        actual, printed = quiet(capture.meter_and_lock, cam, link, {})
+        self.assertIn("Tuning by frame brightness", printed)
+        self.assertNotEqual(actual["exposure"], capture_camera.MockCamera.STALE_EXPOSURE)
+        # Locked frames should now be about as bright as auto made them.
+        cam.unlock()
+        auto = []
+        for angle in capture.METER_ANGLES:
+            link.send(f"GOTO {angle}")
+            auto.append(capture.mean_brightness(cam.fresh_frame()))
+        cam.lock(actual)
+        locked = []
+        for angle in capture.METER_ANGLES:
+            link.send(f"GOTO {angle}")
+            locked.append(capture.mean_brightness(cam.fresh_frame()))
+        target, got = sorted(auto)[1:3], sorted(locked)[1:3]
+        self.assertAlmostEqual(sum(got) / 2, sum(target) / 2, delta=0.1 * sum(target) / 2)
+
+    def test_honest_camera_skips_tuning(self):
+        link = MockFeather(seed=4)
+        link.send("HOME")
+        cam = capture_camera.MockCamera(link.true_angle)
+        _, printed = quiet(capture.meter_and_lock, cam, link, {})
+        self.assertNotIn("Tuning", printed)
+
+
+class SetupFailures(unittest.TestCase):
+    def test_manual_flags_reported_when_lock_impossible(self):
+        class NoControls:
+            def unlock(self): pass
+            def settle_auto(self): pass
+            def read_settings(self): return None
+        _, printed = quiet(capture.meter_and_lock, NoControls(), CameraLock.StubLink(), {"exposure": 300})
+        self.assertIn("--exposure ignored", printed)
+
+    def test_link_closed_when_camera_fails(self):
+        closed = []
+
+        class StubFeather:
+            def __init__(self, port): pass
+            def close(self): closed.append(True)
+
+        def broken_camera(index):
+            raise capture_camera.CameraError("no camera")
+
+        real = capture.FeatherLink, capture.UvcCamera
+        capture.FeatherLink, capture.UvcCamera = StubFeather, broken_camera
+        try:
+            with self.assertRaises(capture_camera.CameraError):
+                capture.open_hardware(pano_args(mock=False))
+        finally:
+            capture.FeatherLink, capture.UvcCamera = real
+        self.assertEqual(closed, [True])
 
 
 class FocusMetric(unittest.TestCase):

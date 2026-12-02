@@ -26,6 +26,10 @@ axis = make_board_axis()
 
 # usb_cdc.data is None if boot.py isn't on the board (or the board wasn't replugged).
 reader = LineReader(usb_cdc.data) if usb_cdc.data else None
+if usb_cdc.data:
+    # If capture.py has gone away (Ctrl-C mid-move), a reply has no reader.
+    # Give up on it after 0.1 s instead of stalling the weather loop.
+    usb_cdc.data.write_timeout = 0.1
 
 print(HEADER)
 if reader is None:
@@ -37,7 +41,7 @@ while True:
         line = reader.poll()
         if line is not None:
             reply = handle_line(axis, line)
-            if reply:
+            if reply and usb_cdc.data.connected:     # nobody listening: drop the reply
                 usb_cdc.data.write((reply + "\n").encode())
 
     now = time.monotonic()

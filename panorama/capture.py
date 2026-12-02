@@ -53,6 +53,8 @@ FRAMES = 10                 # 360 / 10 = 36 deg apart; with a ~55 deg lens that'
 HFOV_DEG = 55.0             # B0280 with the 6 mm lens, horizontal (datasheet's 65 is diagonal)
 SETTLE_S = 0.5              # wait after each move for the mast to stop shaking
 METER_ANGLES = [0, 90, 180, 270]   # where auto exposure gets sampled before locking
+TUNE_PASSES = 3             # brightness-matching passes when the camera hides its auto exposure
+TUNE_TOLERANCE = 0.05       # stop tuning once brightness is within 5% of what auto aimed for
 JPEG_QUALITY = 95           # saved frames
 FOCUS_JPEG_QUALITY = 90     # focus metric: any fixed value works, it just has to stay fixed
 FOCUS_CROP = 1 / 3          # focus judged on the middle third of the frame
@@ -72,8 +74,14 @@ def open_hardware(args, want_link=True, ring=None):
         link = MockFeather(seed=args.seed)
         camera = MockCamera(angle_source=link.true_angle, ring_source=ring)
         return camera, link
-    camera = UvcCamera(args.camera)
+    # Link first: if the camera then fails, close the link so the port is free.
     link = FeatherLink(args.port) if want_link else None
+    try:
+        camera = UvcCamera(args.camera)
+    except CameraError:
+        if link:
+            link.close()
+        raise
     return camera, link
 
 
@@ -102,7 +110,7 @@ def meter_and_lock(camera, link, manual):
     Returns the settings actually in force (as the camera reports them), or None.
     """
     camera.unlock()
-    samples = []
+    samples, auto_brightness = [], []
     for angle in METER_ANGLES:
         link.send(f"GOTO {angle}")
         camera.settle_auto()
@@ -110,11 +118,15 @@ def meter_and_lock(camera, link, manual):
         if reading is None:
             break
         samples.append(reading)
+        auto_brightness.append(mean_brightness(camera.fresh_frame()))
         print(f"  meter at {angle:3d} deg: exposure {reading['exposure']}, "
-              f"gain {reading['gain']}, wb {reading['wb']}")
+              f"gain {reading['gain']}, wb {reading['wb']}, brightness {auto_brightness[-1]:.0f}")
 
     if not samples:
         print("  can't read camera settings here; leaving auto on")
+        given = [f"--{k}" for k in ("exposure", "gain", "wb") if manual.get(k) is not None]
+        if given:
+            print(f"  {', '.join(given)} ignored: locking the camera needs Linux with v4l2-ctl")
         return None
 
     chosen = {}
@@ -127,12 +139,27 @@ def meter_and_lock(camera, link, manual):
         if chosen[key] is None:
             print(f"  warning: no {what} value to lock to, so {what} stays on auto")
 
-    # Some cameras report the last manual value instead of what auto picked.
-    # If every angle read the same exposure, auto metering likely didn't show up.
+    # Many USB cameras keep reporting their stored manual exposure while auto is
+    # on, so every angle reads the same number. Locking to that would use a stale
+    # default. Instead, start from it and adjust until locked frames are as bright
+    # as auto made them.
     exposures = {s["exposure"] for s in samples}
-    if len(samples) > 1 and len(exposures) == 1 and manual.get("exposure") is None:
-        print("  warning: exposure read the same at every angle. The camera may not report "
-              "its auto value. Check the frames; if they look wrong, pass --exposure.")
+    stale = (len(samples) > 1 and len(exposures) == 1
+             and manual.get("exposure") is None and chosen["exposure"] is not None)
+    if stale:
+        print("  exposure read the same at every angle: the camera isn't reporting its auto "
+              "value. Tuning by frame brightness instead.")
+        target = statistics.median(auto_brightness)
+
+        def measure():
+            readings = []
+            for angle in METER_ANGLES:
+                link.send(f"GOTO {angle}")
+                readings.append(mean_brightness(camera.fresh_frame()))
+            return statistics.median(readings)
+
+        chosen, got = tune_exposure(camera, chosen, target, measure)
+        print(f"  tuned: exposure {chosen['exposure']}, brightness {got:.0f} (auto aimed for {target:.0f})")
 
     actual = camera.lock(chosen)
     print(f"  locked: exposure {actual['exposure']}, gain {actual['gain']}, wb {actual['wb']}")
@@ -144,6 +171,32 @@ def meter_and_lock(camera, link, manual):
     if any(off(k) for k in chosen):
         print(f"  WARNING: asked for {chosen}, camera reports {actual}. Lock didn't fully stick.")
     return actual
+
+
+def mean_brightness(frame):
+    """Average pixel value, 0 (black) to 255 (white)."""
+    return float(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).mean())
+
+
+def tune_exposure(camera, settings, target, measure):
+    """
+    Adjust the locked exposure until measure() (mean brightness with the lock on)
+    comes within TUNE_TOLERANCE of target. Brightness scales roughly in
+    proportion to exposure, so each pass scales by target / measured; a clipped
+    sky breaks that a little, which is why it gets a few passes.
+    Returns (settings, last measured brightness).
+    """
+    got = 0.0
+    for _ in range(TUNE_PASSES):
+        camera.lock(settings)
+        got = measure()
+        if got < 1 or abs(got - target) <= TUNE_TOLERANCE * target:
+            break
+        new = max(1, int(round(settings["exposure"] * target / got)))
+        if new == settings["exposure"]:
+            break
+        settings = dict(settings, exposure=new)
+    return settings, got
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +231,7 @@ def take_frame(camera, link, angle, folder, index, heading_at_zero, settings):
             print(f"  frame {index} failed ({err}); trying once more")
 
     # Mean brightness per frame: if the exposure lock held, these stay close.
-    brightness = float(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).mean())
+    brightness = mean_brightness(frame)
     print(f"  frame {index:2d}  pan {pan_deg:6.2f} deg  brightness {brightness:5.1f}")
     s = settings or {}
     return {
@@ -365,11 +418,17 @@ def run_focus(args):
 
     # Lock exposure first: a brightness change also changes file size and would
     # look like a focus change.
+    # The camera's reported exposure may be stale (see meter_and_lock), so check
+    # the locked frame against auto's brightness and adjust.
     camera.settle_auto()
     settings = camera.read_settings()
-    if settings:
+    if settings and settings.get("exposure") is not None:
+        target = mean_brightness(camera.fresh_frame())
+        settings, got = tune_exposure(camera, settings, target,
+                                      lambda: mean_brightness(camera.fresh_frame()))
         camera.lock(settings)
-        print(f"Exposure locked for the sweep: {settings}")
+        print(f"Exposure locked for the sweep: {settings} "
+              f"(brightness {got:.0f}, auto gave {target:.0f})")
 
     stop = threading.Event()
     if args.seconds is None:
@@ -377,7 +436,9 @@ def run_focus(args):
         threading.Thread(target=lambda: (input(), stop.set()), daemon=True).start()
     else:
         print(f"Sweeping for {args.seconds:.0f} s.")
-        threading.Timer(args.seconds, stop.set).start()
+        timer = threading.Timer(args.seconds, stop.set)
+        timer.daemon = True                  # so Ctrl-C exits at once instead of waiting it out
+        timer.start()
 
     best_kb, best_frame = 0.0, None
     try:
