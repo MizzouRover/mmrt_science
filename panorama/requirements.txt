@@ -3,3 +3,4 @@
 # OpenCV stays on 4.x: 5.0 is out and may rename the stitching functions this script uses.
 opencv-python==4.14.0.94
 numpy==2.5.4
+pyserial==3.5        # capture.py talks to the pan Feather over USB serial

@@ -7,6 +7,8 @@ Nothing here is ROS. It runs on a laptop, or on the Feather board in the weather
 | --- | --- | --- |
 | `weather_bench/` | Weather module bench rig: air temp, humidity, pressure, UV and soil moisture. Fake sensors today, real sensors behind the same interface. Includes live charts, a browser lab page and the RS-485 soil probe reader. | Runs on fake data. STEMMA sensors and the RS-485 probe not yet tested on hardware. |
 | `panorama/` | Stitches overlapping camera photos into one wide panorama with OpenCV. | Tested on the Nov 6 Navcam set and the Utah test frames. |
+| `panorama/capture.py` | Headless pano capture for the B0280 on the pan stepper: focus sweep, exposure and white balance lock, home off the hall sensor, 10 frames with the angle logged per shot, then stitch. `--mock` runs it with no hardware. | Runs on mocks only. Not yet tested on the camera, stepper or Feather. |
+| `panorama/feather/` | Feather RP2040 side of the pan control (CircuitPython): a second USB serial port for commands, homing and moves for the TMC2209, alongside the weather CSV. | Logic tested through the mock. Not yet run on the board. |
 | `tests/` | Checks that need no hardware. | `python3 -m unittest discover -s tests -v` |
 
 ## Quick start
@@ -23,6 +25,19 @@ Panorama (put photos in `panorama/captures/`, or pass `--input some_folder`):
     cd panorama
     uv venv .venv && uv pip install -r requirements.txt
     python panorama.py --show
+
+Pano capture, no hardware needed (fake camera and fake Feather):
+
+    cd panorama
+    python capture.py check --mock    # pan motor only: home 3 times, timed moves
+    python capture.py focus --mock    # focus sweep: keeps the sharpest frame
+    python capture.py pano --mock     # home, lock exposure, 10 frames, stitch
+
+On the rover, drop `--mock` and add `--heading <deg>` (compass heading the
+camera faces at pan 0). Each run lands in `captures/<date_time>/` with the
+frames, `manifest.csv` (pan angle and settings per frame) and `panorama.jpg`.
+The Feather files in `panorama/feather/` go on CIRCUITPY with `weather_bench/sensors.py`;
+replug the board after copying `boot.py`.
 
 Each folder has more detail in its own README or file header.
 Photos, virtual environments and recorded bench runs are git-ignored on purpose.
