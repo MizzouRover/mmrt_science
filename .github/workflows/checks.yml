@@ -11,7 +11,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install panorama libraries (OpenCV, numpy, pyserial)
+        run: python -m pip install -r panorama/requirements.txt
       - name: Every Python file compiles
         run: python -m compileall -q weather_bench panorama
-      - name: Weather bench tests (no hardware)
+      - name: Weather bench and pano capture tests (no hardware)
         run: python -m unittest discover -s tests -v
