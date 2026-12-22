@@ -16,10 +16,14 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "feather"))
-import pan  # noqa: E402  (the same file that runs on the Feather)
+import commands  # noqa: E402  (these three also run on the Feather)
+import pan  # noqa: E402
+import probe  # noqa: E402
 
 # How long each command may take before we call the Feather unresponsive.
-TIMEOUTS_S = {"HOME": 20.0, "GOTO": 10.0}
+# The probe times are about 3x what the step delays add up to, because the real
+# Feather steps slower than the nominal numbers.
+TIMEOUTS_S = {"HOME": 30.0, "GOTO": 10.0, "PROBE HOME": 180.0, "PROBE DOWN": 150.0}
 DEFAULT_TIMEOUT_S = 2.0
 
 ADAFRUIT_USB_VENDOR = 0x239A
@@ -57,18 +61,29 @@ class FeatherLink:
             raise LinkError("Can't find the Feather's data port. Is boot.py on the board "
                             "and was it replugged? Or pass --port /dev/ttyACM1 (or similar).")
         self.port_name = port
-        self.serial = serial.Serial(port, 115200, timeout=0.1)
-        self.serial.reset_input_buffer()     # drop anything left over from before
+        # What a pulled USB cable raises. The Mac and Linux sometimes give a plain OSError.
+        self._gone = (serial.SerialException, OSError)
+        try:
+            self.serial = serial.Serial(port, 115200, timeout=0.1)
+            self.serial.reset_input_buffer()     # drop anything left over from before
+        except self._gone as e:
+            raise LinkError(f"Can't open {port}: {e}")
 
     def send(self, command):
-        """Send one command and return the reply text after 'OK '. Raises LinkError on ERR."""
+        """Send one command and return the reply text after 'OK '. Raises LinkError on
+        ERR, on silence, and when the cable comes out, so callers only catch one thing."""
+        try:
+            return self._send(command)
+        except self._gone as e:
+            raise LinkError(f"Lost the USB connection to the Feather during {command!r}: {e}")
+
+    def _send(self, command):
         # Throw out anything still waiting, such as a reply that came in after an
         # earlier command timed out. Otherwise it would be read as this command's
         # answer and every reply after it would be one command behind.
         self.serial.reset_input_buffer()
         self.serial.write((command + "\n").encode())
-        word = command.split()[0].upper()
-        timeout = TIMEOUTS_S.get(word, DEFAULT_TIMEOUT_S)
+        timeout = TIMEOUTS_S.get(_name(command), DEFAULT_TIMEOUT_S)
         deadline = time.monotonic() + timeout
         pending = b""
         while time.monotonic() < deadline:
@@ -93,6 +108,12 @@ class FeatherLink:
 REPLY_WORD = {"PING": "PAN", "HOME": "HOME", "GOTO": "POS", "POS?": "POS", "OFF": "OFF"}
 
 
+def _name(command):
+    """The command without its number: 'GOTO', or both words for 'PROBE DOWN'."""
+    words = command.upper().split()
+    return " ".join(words[:2]) if words[0] == "PROBE" else words[0]
+
+
 def _matches(command, line):
     """Is this reply line the answer to this command, not a late one to another?"""
     words = command.split()
@@ -100,6 +121,8 @@ def _matches(command, line):
     parts = line.split()
     if len(parts) < 2:
         return False
+    if cmd == "PROBE":                         # both answers name PROBE and the action
+        return parts[0] in ("OK", "ERR") and " ".join(parts[1:3]) == _name(command)
     if parts[0] == "ERR":
         return parts[1] == cmd                 # every ERR names the command it answers
     if parts[0] != "OK" or parts[1] != REPLY_WORD.get(cmd, parts[1]):
@@ -173,8 +196,44 @@ class MockFeather:
                                 wait_us=self._wait_us,
                                 hall_offset_deg=hall_offset_deg)
         self.pulses = 0
+
+        # The probe rig: true_mm is where the carriage really is below the switch.
+        self.probe_true_steps = int(rng.uniform(5, 60) * probe.STEPS_PER_MM)
+        self.rock_mm = None            # set this and the probe can't go deeper
+        self.switch_wire_ok = True     # False = unplugged: never reads pressed
+        self.switch_jammed = False
+        self.soil_plugged_in = True
+        self.probe_enable = _FakePin()
+        self.probe_direction = _FakePin()
+        self.probe_axis = probe.ProbeAxis(
+            _FakePin(on_change=self._on_probe_pulse), self.probe_direction, self.probe_enable,
+            switch_pressed=lambda: self.switch_jammed or (
+                self.switch_wire_ok and self.probe_true_mm() <= 0),
+            wait_us=self._wait_us)
+        self.commander = commands.Commander(None, None, lambda: True, self._read_soil)
+        self.commander.pan_axis = self.axis
+        self.commander.probe_axis = self.probe_axis
         self.realtime = realtime
         self._owed_us = 0.0          # step waits added up, slept off once per command
+
+    def probe_true_mm(self):
+        return self.probe_true_steps / probe.STEPS_PER_MM
+
+    def _on_probe_pulse(self):
+        if self.probe_enable.value:                      # driver off: nothing moves
+            return
+        down = self.probe_direction.value == probe.DOWN_DIR_LEVEL
+        if down and self.rock_mm is not None and self.probe_true_mm() >= self.rock_mm:
+            return                                       # stalled: a step sent and lost
+        if not down and self.probe_true_mm() <= -1.5:
+            return                                       # against the top hard stop
+        self.probe_true_steps += 1 if down else -1
+
+    def _read_soil(self):
+        if not self.soil_plugged_in:
+            return None
+        vwc = 2.0 + 0.08 * max(0.0, self.probe_true_mm() - 15)    # damper with depth
+        return {"soilC": 18.0, "vwc": vwc, "raw": int(1000 + 40 * vwc)}
 
     def _wait_us(self, us):
         self._owed_us += us
@@ -195,7 +254,7 @@ class MockFeather:
 
     def send(self, command):
         self._owed_us = 0.0
-        reply = pan.handle_line(self.axis, command)
+        reply = self.commander.handle(command)
         # A touch of delay so the run looks like a real one, or the full step time.
         time.sleep(self._owed_us / 1e6 if self.realtime else 0.02)
         return _check(command, reply or "")

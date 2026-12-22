@@ -38,10 +38,13 @@ PANES = [
 def parse_line(line, fields):
     """Turn one CSV row into a dict, or return None if it is a header or junk."""
     parts = line.strip().split(",")
+    if len(parts) == 6:
+        parts += ["", ""]    # a run saved before the RS485 probe columns existed
     if len(parts) != len(fields):
         return None
     try:
-        vals = [float(p) for p in parts]
+        # an empty cell means that sensor was silent; the chart leaves a gap
+        vals = [float(p) if p else float("nan") for p in parts]
     except ValueError:
         return None          # this is the header row
     return dict(zip(fields, vals))

@@ -382,6 +382,32 @@ class SetupFailures(unittest.TestCase):
         self.assertEqual(closed, [True])
 
 
+class UsbPulled(unittest.TestCase):
+    def test_frames_taken_so_far_keep_their_manifest(self):
+        gotos = [0]
+
+        def script(line, reply, write):
+            gotos[0] += line.startswith("GOTO")
+            if gotos[0] == 9:                       # 4 metering moves, then 4 frames
+                os.close(far.master)                # the cable comes out
+                raise SystemExit                    # and this fake board is gone
+            write(reply + "\n")
+        far = FakeFeatherOnPty(script)
+        old = capture.CAPTURE_ROOT, capture.SETTLE_S, capture.open_hardware
+        with tempfile.TemporaryDirectory() as tmp:
+            capture.CAPTURE_ROOT, capture.SETTLE_S = Path(tmp), 0
+            capture.open_hardware = lambda args: (
+                capture_camera.MockCamera(angle_source=far.board.true_angle, ring_source=None),
+                FeatherLink(far.port))
+            try:
+                with self.assertRaisesRegex(LinkError, "Lost the USB|No reply"):
+                    quiet(capture.run_pano, pano_args())
+                rows = next(Path(tmp).iterdir()).joinpath("manifest.csv").read_text().splitlines()
+            finally:
+                capture.CAPTURE_ROOT, capture.SETTLE_S, capture.open_hardware = old
+        self.assertEqual(len(rows), 1 + 4)
+
+
 class FocusMetric(unittest.TestCase):
     def test_bad_frame_is_skipped(self):
         self.assertIsNone(capture.sharpness_kb(np.zeros((2, 2, 3), np.uint8)))

@@ -14,18 +14,26 @@ CircuitPython, which is why the hardware imports are wrapped in a try.
 import math
 import time
 
+START = time.monotonic()    # one zero for the ms column, so it never jumps back when the
+                            # sensors are plugged in again
+
 # The exact column order that goes out over the wire. Everything downstream
 # keys off this list, so the header and the rows can never drift apart.
-FIELDS = ["ms", "tempC", "rh", "hPa", "uvi", "soil"]
+# soil is the old STEMMA sensor (counts, -1 if absent). soilC and vwc come from the
+# RS485 probe (deg C and % water by volume) and are left empty when it is silent.
+FIELDS = ["ms", "tempC", "rh", "hPa", "uvi", "soil", "soilC", "vwc"]
 HEADER = ",".join(FIELDS)
 
 
 def csv_line(reading):
     """Turn a reading dict into one line of CSV, rounded so it stays readable."""
     r = reading
-    return "%d,%.2f,%.1f,%.2f,%.3f,%d" % (
+    line = "%d,%.2f,%.1f,%.2f,%.3f,%d" % (
         r["ms"], r["tempC"], r["rh"], r["hPa"], r["uvi"], r["soil"]
     )
+    for key in ("soilC", "vwc"):
+        line += "," if r[key] is None else ",%.2f" % r[key]
+    return line
 
 
 class FakeSensors:
@@ -65,6 +73,7 @@ class FakeSensors:
         hpa = 991.0 + 0.3 * math.sin(t / 13.0)
         uvi = 0.04
         soil = 332
+        vwc = 4.0
 
         if 15.0 <= t < 30.0:
             self.phase = "breathing on it"
@@ -87,6 +96,7 @@ class FakeSensors:
             k = min(1.0, (t - 45.0) / 2.0)
             # 332 to 366. A real change, and a depressingly small one.
             soil = int(332 + 34 * k)
+            vwc = 4.0 + 5.0 * k
             uvi = 0.04
 
         else:
@@ -99,6 +109,8 @@ class FakeSensors:
             "hPa": hpa,
             "uvi": max(0.0, uvi),
             "soil": soil,
+            "soilC": 18.0 + 0.1 * math.sin(t / 11.0),
+            "vwc": vwc,
         }
 
 
@@ -115,14 +127,14 @@ class RealSensors:
         at 0x36, so it has to be passed in by hand.
     """
 
-    def __init__(self):
+    def __init__(self, soil_probe=None):
+        """soil_probe: a soil485.PatientProbe, or None on a bench without one."""
         import board
         import adafruit_bme280.basic as bme280_mod
         import adafruit_ltr390
         from adafruit_seesaw.seesaw import Seesaw
 
         i2c = board.STEMMA_I2C()
-        self._t0 = time.monotonic()
         self.bme = bme280_mod.Adafruit_BME280_I2C(i2c, address=0x77)
         self.uv = adafruit_ltr390.LTR390(i2c, address=0x53)
         # The STEMMA soil sensor is optional now that the RS485 probe is taking
@@ -131,6 +143,7 @@ class RealSensors:
             self.soil = Seesaw(i2c, addr=0x36)
         except ValueError:
             self.soil = None
+        self.soil_probe = soil_probe
         self.phase = "live"
 
         # 18x gain, 16-bit: about 144 counts per UVI (0.007 UVI per count), and
@@ -141,11 +154,14 @@ class RealSensors:
         self.uv.resolution = adafruit_ltr390.Resolution.RESOLUTION_16BIT
 
     def read(self):
+        probe = self.soil_probe.read() if self.soil_probe else None
         return {
-            "ms": int((time.monotonic() - self._t0) * 1000),
+            "ms": int((time.monotonic() - START) * 1000),
             "tempC": self.bme.temperature,
             "rh": self.bme.relative_humidity,
             "hPa": self.bme.pressure,
             "uvi": self.uv.uvi,
             "soil": self.soil.moisture_read() if self.soil else -1,
+            "soilC": probe["soilC"] if probe else None,
+            "vwc": probe["vwc"] if probe else None,
         }

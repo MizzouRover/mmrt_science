@@ -385,8 +385,8 @@ function tstate(id){ return S.tests[id] || (S.tests[id] = {status:"idle", marks:
 // ---------- the stream ----------
 function parseLine(line){
   const p = line.trim().split(",");
-  if (p.length !== 6) return null;
-  const n = p.map(Number);
+  if (p.length !== 6 && p.length !== 8) return null;   // 8 = with the RS485 probe columns, not used here
+  const n = p.slice(0, 6).map(Number);
   if (n.some(v => !Number.isFinite(v))) return null;
   return {ms:n[0], tempC:n[1], rh:n[2], hPa:n[3], uvi:n[4], soil:n[5]};
 }

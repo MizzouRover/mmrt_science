@@ -24,7 +24,7 @@ class StepClock:
 
 class CsvFormat(unittest.TestCase):
     def test_header_matches_fields(self):
-        self.assertEqual(sensors.HEADER, "ms,tempC,rh,hPa,uvi,soil")
+        self.assertEqual(sensors.HEADER, "ms,tempC,rh,hPa,uvi,soil,soilC,vwc")
 
     def test_line_has_one_value_per_field(self):
         clock = StepClock()

@@ -49,13 +49,16 @@ live pass/fail, and its graphs. Live reference conditions come from NWS KCOU
 (temp, RH, sea-level pressure) and Open-Meteo (UV index, cloud, day/night); the
 reference is frozen into each test at Finish. Results persist in the browser;
 save the raw stream into `runs/`. Print gives a PDF report. Built 2026-11-03,
-tested on synthetic and fake data only, not yet on the board. The RS485 probe is
-not in the stream, so it is not covered.
+tested on synthetic and fake data only, not yet on the board. The RS485 probe has
+no test card yet, though its readings are in the stream.
 
 ## The wire format
 
-    ms,tempC,rh,hPa,uvi,soil
-    12430,23.40,41.2,991.30,0.040,412
+    ms,tempC,rh,hPa,uvi,soil,soilC,vwc
+    12430,23.40,41.2,991.30,0.040,412,19.8,14.2
+
+`soilC` and `vwc` come from the RS-485 probe. A sensor that does not answer leaves its
+column blank. The pages and `plot.py` still read older 6-column files.
 
 Fixed first, on purpose. The GUI can be rewritten without touching firmware, the
 stream drops straight into a spreadsheet, and the rover computer later reads the

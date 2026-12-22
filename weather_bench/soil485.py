@@ -20,6 +20,7 @@ ADDRESS = 1
 REG_TEMP = 0x0000      # INT16, value / 100 = deg C
 REG_VWC = 0x0001       # INT16, value / 100 = % volumetric water content
 REG_VWC_RAW = 0x0004   # INT16, raw AD count behind the VWC number
+REPLY_WAIT_S = 0.2     # a full reply takes about 16 ms at 9600 baud
 
 
 def crc16(data):
@@ -66,14 +67,52 @@ class SoilProbe:
         self.uart.reset_input_buffer()
         self.uart.write(request(self.addr, REG_TEMP, 5))   # registers 0x0000-0x0004
         expect = 5 + 2 * 5
+        start = bytes([self.addr, 0x03, 2 * 5])     # how every good reply begins
         reply = b""
-        deadline = time.monotonic() + 0.5
+        deadline = time.monotonic() + REPLY_WAIT_S
         while len(reply) < expect and time.monotonic() < deadline:
             chunk = self.uart.read(expect - len(reply))
             if chunk:
                 reply += chunk
+                # The line can glitch as it turns around from send to receive.
+                # Drop any stray bytes in front of the real reply.
+                if start in reply:
+                    reply = reply[reply.find(start):]
         regs = parse(reply, 5)
         return {"soilC": regs[0] / 100, "vwc": regs[1] / 100, "raw": regs[4]}
+
+
+class PatientProbe:
+    """
+    A SoilProbe that can be missing. An unplugged probe costs REPLY_WAIT_S per
+    try, which would drag the 2 Hz weather loop, so after a miss it is left alone
+    for a few seconds. Both methods return the reading, or None if it is silent.
+    """
+
+    def __init__(self, probe, retry_s=5.0, clock=None):
+        import time
+        self.probe = probe
+        self.retry_s = retry_s
+        self.clock = clock or time.monotonic
+        self.next_try = None
+
+    def read_now(self):
+        """Ask right now, trying twice, because someone wants this exact reading."""
+        for _ in range(2):
+            try:
+                reading = self.probe.read()
+            except ValueError:
+                continue
+            self.next_try = None
+            return reading
+        self.next_try = self.clock() + self.retry_s
+        return None
+
+    def read(self):
+        """For the weather loop: skip the wait if it was silent a moment ago."""
+        if self.next_try is not None and self.clock() < self.next_try:
+            return None
+        return self.read_now()
 
 
 if __name__ == "__main__":

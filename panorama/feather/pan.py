@@ -34,8 +34,8 @@ MICROSTEPS = 8
 STEPS_PER_REV = FULL_STEPS_PER_REV * MICROSTEPS      # 1600, so 0.225 deg per step
 STEPS_PER_DEG = STEPS_PER_REV / 360.0
 
-# Allowed travel. The camera's USB cable runs through the middle with no slip
-# ring, so the camera never goes past MAX_DEG. A pan from 0 to 324 plus a return
+# Allowed travel. The camera's USB cable hangs outside the tube and wraps around it
+# as the camera turns (no slip ring), so the camera never goes past MAX_DEG. A pan from 0 to 324 plus a return
 # to 0 never wraps the cable more than one turn.
 MIN_DEG = 0.0
 MAX_DEG = 350.0
@@ -131,6 +131,12 @@ class PanAxis:
             self._move_steps(abs(delta), 1 if delta > 0 else -1)
         return self.angle()
 
+    def _unwind(self, steps, direction):
+        """Undo a failed search, then switch off. Without this, every retry would
+        wrap the camera cable one more turn the same way."""
+        self._move_steps(steps, direction)
+        self.disable()
+
     def angle(self):
         return self.position / STEPS_PER_DEG
 
@@ -152,7 +158,7 @@ class PanAxis:
             steps = 0
             while self.magnet_seen():
                 if steps >= limit:
-                    self.disable()
+                    self._unwind(steps, HOME_DIRECTION)
                     return "STUCK_ON_MAGNET"   # sensor always on: wiring or a stray magnet
                 self._step(-HOME_DIRECTION, HOME_DELAY_US)
                 steps += 1
@@ -163,7 +169,7 @@ class PanAxis:
         steps = 0
         while not self.magnet_seen():
             if steps >= limit:
-                self.disable()
+                self._unwind(steps, -HOME_DIRECTION)
                 return "NO_MAGNET"             # magnet fell off or sensor unplugged
             self._step(HOME_DIRECTION, HOME_DELAY_US)
             steps += 1
@@ -232,7 +238,9 @@ class LineReader:
             self.buffer += self.port.read(waiting)
         if b"\n" in self.buffer:
             line, self.buffer = self.buffer.split(b"\n", 1)
-            return line.decode("utf-8", "replace").strip("\r")
+            # Plain letters only. Not decode(): line noise that isn't valid text could
+            # raise an error there on the Feather and stop the whole program.
+            return "".join(chr(b) for b in line if 32 <= b < 127)
         if len(self.buffer) > 200:             # garbage with no newline: drop it
             self.buffer = b""
         return None
