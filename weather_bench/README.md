@@ -49,7 +49,7 @@ live pass/fail, and its graphs. Live reference conditions come from NWS KCOU
 (temp, RH, sea-level pressure) and Open-Meteo (UV index, cloud, day/night); the
 reference is frozen into each test at Finish. Results persist in the browser;
 save the raw stream into `runs/`. Print gives a PDF report. Built 2026-11-03,
-tested on synthetic and fake data only, not yet on the board. The RS485 probe has
+used with the real board for the Nov 3 and Nov 8 lab tests. The RS485 probe has
 no test card yet, though its readings are in the stream.
 
 ## The wire format
