@@ -11,6 +11,7 @@ Wiring (Feather -> SparkFun SP3485 breakout BOB-10124 -> probe):
     probe yellow -> breakout A (+)     probe white -> breakout B (-)
     probe red    -> Feather USB pin (5 V from the laptop; probe needs 3.6-30 V)
     probe black  -> Feather GND        probe green (SET) -> GND or unconnected
+    probe blue, brown -> cap each, not connected (0-2 V analog outputs)
 
 Runs on the laptop too: `python3 soil485.py` checks the CRC against the
 manual's example frame without any hardware.

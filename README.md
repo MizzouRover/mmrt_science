@@ -5,7 +5,7 @@ Nothing here is ROS. It runs on a laptop, or on the Feather board in the weather
 
 | Folder | What it is | Status |
 | --- | --- | --- |
-| `weather_bench/` | Weather module bench rig: air temp, humidity, pressure, UV and soil moisture. Fake sensors today, real sensors behind the same interface. Includes live charts, a browser lab page and the RS-485 soil probe reader. | Runs on fake data. STEMMA sensors and the RS-485 probe not yet tested on hardware. |
+| `weather_bench/` | Weather module bench rig: air temp, humidity, pressure, UV and soil moisture. Fake sensors today, real sensors behind the same interface. Includes live charts, a browser lab page and the RS-485 soil probe reader. | Air, UV and STEMMA soil sensors tested on hardware in Nov 2026. RS-485 probe not yet tested on hardware. |
 | `panorama/` | Stitches overlapping camera photos into one wide panorama with OpenCV. | Tested on the Nov 6 Navcam set and the Utah test frames. |
 | `panorama/capture.py` | Headless pano capture for the B0280 on the pan stepper: focus sweep, exposure and white balance lock, home off the hall sensor, 10 frames with the angle logged per shot, then stitch. `--mock` runs it with no hardware. | Runs on mocks only. Not yet tested on the camera, stepper or Feather. |
 | `panorama/feather/` | The Feather RP2040 main program (CircuitPython): weather and soil CSV on one USB serial port, commands for the pan motor and the soil probe rig on the other. | Logic tested on a laptop with fake boards. Not yet run on the board. |
